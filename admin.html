@@ -32,6 +32,8 @@
     <p class="muted" id="saveMsg"></p><button>Save settings</button></div></form></div>
   </main>
 </div>
+<div id="alert" class="card low hide" role="alert" style="position:fixed;right:16px;bottom:16px;z-index:10;max-width:320px;box-shadow:0 12px 40px rgba(0,0,0,.2)">
+  <h2>🔔 New complaint</h2><p id="alertText"></p><div class="acts"><button id="alertView">View</button><button class="alt" id="alertClose">Close</button></div></div>
 <script type="module">
 import { app, DEFAULTS, esc } from "./firebase.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -41,6 +43,24 @@ let rows = [], outlets = {}, stopOutlets = null, stop = null, chip = "", visible
 const tel = p => p.replace(/[^\d+]/g, "");
 // 10-digit numbers are treated as Indian mobiles
 const wa = p => { const d = p.replace(/\D/g, ""); return d.length === 10 ? "91" + d : d; };
+let audio;
+// browsers allow sound only after the page has been tapped once
+addEventListener("pointerdown", () => { audio ||= new AudioContext(); audio.resume(); });
+function beep() {
+  if (!audio) return;
+  [0, .25].forEach(t => { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; g.gain.value = .15;
+    o.connect(g).connect(audio.destination); o.start(audio.currentTime + t); o.stop(audio.currentTime + t + .15); });
+}
+function complaint(fresh) {
+  const r = fresh[0];
+  $("alertText").textContent = `${r.rating}★ from ${r.name || "a guest"}${r.outletName ? " at " + r.outletName : ""}: ${r.comment.slice(0, 120)}` + (fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "");
+  $("alert").classList.remove("hide"); document.title = "🔔 New complaint"; beep();
+}
+const closeAlert = () => { $("alert").classList.add("hide"); document.title = "Feedback management"; };
+$("alertClose").onclick = closeAlert;
+$("alertView").onclick = () => { closeAlert(); $("outletFilter").value = ""; ["q","fr","from","to"].forEach(i => $(i).value = "");
+  document.querySelector("[data-t=list]").click(); document.querySelector("[data-c=action]").click(); dashboard(); };
+const apology = r => r.rating < 4 ? "?text=" + encodeURIComponent(`Hello ${r.name || ""}, this is ${$("brandName").textContent}${r.outletName ? " (" + r.outletName + ")" : ""}. We are sorry your experience was not good. We would like to understand what happened and make it right. When can we call you?`) : "";
 const STATUSES = ["New","In progress","Resolved"];
 const day = t => new Date(t).toLocaleDateString("en-CA");
 
@@ -52,14 +72,19 @@ $("out").onclick = () => signOut(auth);
 onAuthStateChanged(auth, async user => {
   if (stop) { stop(); stop = null; }
   if (stopOutlets) { stopOutlets(); stopOutlets = null; }
-  rows = []; $("app").classList.add("hide"); $("login").classList.toggle("hide", !!user);
+  rows = []; $("alert").classList.add("hide"); document.title = "Feedback management"; $("app").classList.add("hide"); $("login").classList.toggle("hide", !!user);
   if (!user) return;
   try { if ((await get(ref(db, "team/" + user.uid))).val() !== true) throw 0; }
   catch { $("login").classList.remove("hide"); $("loginErr").textContent = "This account is not on the team list. User ID: " + user.uid; return signOut(auth).then(() => $("loginErr").textContent = "Not on the team list. Add this ID under team: " + user.uid); }
   $("app").classList.remove("hide");
+  let known = null;
   stop = onValue(ref(db, "feedback"), s => {
     rows = Object.entries(s.val() || {}).map(([id,v]) => ({ id, ...v })).sort((a,b) => b.createdAt - a.createdAt);
-    dashboard(); list(); });
+    dashboard(); list();
+    // the first load is only the baseline; alert for low ratings that arrive after it
+    const fresh = known ? rows.filter(r => !known.has(r.id) && r.rating < 4) : [];
+    known = new Set(rows.map(r => r.id));
+    if (fresh.length) complaint(fresh); });
   stopOutlets = onValue(ref(db, "outlets"), s => { outlets = s.val() || {}; drawOutlets(); },
     () => $("oMsg").textContent = "Outlets could not load. Publish the new database rules.");
   const s = await get(ref(db, "settings")), c = s.exists() ? { ...DEFAULTS, aspects: [], ...s.val() } : DEFAULTS;
@@ -105,7 +130,7 @@ function list() {
     <p>${esc(r.comment)}</p>
     <div class="muted">${r.phone ? esc(r.phone) : "No phone"} ${r.staff ? "· Served by " + esc(r.staff) : ""} ${r.outletName ? "· 📍 " + esc(r.outletName) : ""}<br>
     ${Object.entries(r.aspects || {}).map(([k,v]) => esc(k) + ": " + Number(v)).join(" · ")}</div>
-    ${r.phone ? `<div class="acts"><a class="btn alt" href="tel:${esc(tel(r.phone))}">📞 Call</a><a class="btn alt" target="_blank" rel="noopener" href="https://wa.me/${wa(r.phone)}">💬 WhatsApp</a></div>` : ""}
+    ${r.phone ? `<div class="acts"><a class="btn alt" href="tel:${esc(tel(r.phone))}">📞 Call</a><a class="btn alt" target="_blank" rel="noopener" href="https://wa.me/${wa(r.phone)}${esc(apology(r))}">💬 WhatsApp</a></div>` : ""}
     <div class="row" style="margin:10px 0"><select data-f="status">${STATUSES.map(s => `<option ${s === r.status ? "selected" : ""}>${s}</option>`).join("")}</select>
     <input data-f="assignee" placeholder="Assigned to" value="${esc(r.assignee)}"></div>
     <textarea data-f="notes" rows="2" placeholder="Notes">${esc(r.notes)}</textarea>
